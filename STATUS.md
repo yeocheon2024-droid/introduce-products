@@ -1,5 +1,14 @@
 # ERP 품목 관리 시스템 - 현재 상황 (2026-03-25)
 
+## 2026-11-30 품목 서버 저장 upsert → update/insert 교체 — 매입가 차단(102b) 호환 (v3.89)
+
+- **계기**: 야채 마진율 화면에서 [가격 적용] 뒤 "동기화 실패 108건 … 콘솔 확인" 알림. 콘솔은 `배치 upsert 실패 (재시도 후): permission denied for table products`(HTTP 403).
+- **원인**: 11/25 매입가 외부 노출 차단(`플랫폼부/shared/sql/102b_product_cost_column_permissions.sql`, 문서 `플랫폼부/docs/PRODUCT_COST_SECURITY_20261125.md`)이 `authenticated` 의 `cost`·`margin_*` **SELECT** 만 철회했는데(INSERT/UPDATE 는 전 컬럼 true — 사용자 실행 `has_column_privilege` 로 확인), Postgres 는 `INSERT … ON CONFLICT DO UPDATE SET x = EXCLUDED.x`(= PostgREST upsert)에 **덮어쓸 컬럼의 SELECT 권한**도 요구한다. 그래서 102b 적용 이후 ERP 의 `products` upsert 3곳이 **매번 전부** 실패했다. 콘솔의 "자동 동기화 완료 — 품목 27건" 은 성공 수가 아니라 그 회차의 대상 수(`dirty.length`).
+- **영향(11/25~11/30)**: ① 품목 관리 개별 저장(`saveProduct`, "DB 저장 실패" 알림) ② 저장 뒤 자동 동기화(`runSupabaseSync`) ③ 로드 시 로컬 전용 품목 업로드(`autoSyncOnLoad`) 가 서버에 못 갔다. **야채 [가격 적용]·품절·숨김·자물쇠·이미지·same_group 등 평범한 `update` 경로는 정상**(11/30 05:31 야채 270개 서버 갱신 확인). 11/25 이후 품목 관리 창에서 고친 품목이 있다면 서버와 어긋날 수 있음.
+- **변경**(index.html): 공용 함수 `writeProductsToServer(payloads)` 신설 — 행마다 `update(payload).eq('code').select('code')`(code 는 읽기 허용 컬럼) → 0건이면 `insert(payload)`(ON CONFLICT 없음). 20개씩 동시, 실패 시 500ms 뒤 1회 재시도, `{failed, errors}` 반환. 위 3곳의 `from('products').upsert(...)` 를 전부 이 함수로 교체(파일에 products upsert 0개). 서버 권한·RLS·102b 차단은 **손대지 않음**(거래처 매입가 열람 금지 유지).
+- **검증**: 인라인 스크립트 2블록 문법 오류 0 · 모의 시험 5건(있는 행 update 만, 없는 행 insert, 오류 시 재시도 후 failed 보고, 45행 분할, db 없음) 통과. **실제 확인(11/30 사용자, 작업 폴더 사본 v3.86)**: ERP 새로고침 후 품목 저장 → "DB 저장 실패" 없이 저장됨. 신규 등록(insert 경로)은 다음 실제 등록 때 확인.
+- **저장소 주의**: 작업 폴더에는 다른 세션의 미커밋 수정(원일푸드 세구분·야채 오늘 적용값, 표시 v3.85→v3.86)이 남아 있어, 전처럼 **원격 최신본(v3.88) 위에 이 변경만 얹어 v3.89 로 커밋**했다. 작업 폴더 파일에는 같은 변경이 v3.86 표시로 들어 있다. 작업 폴더와 원격을 맞추는 일은 그 수정을 하던 쪽 몫. 102b 작업 문서의 PGlite 검사는 `update` 만 확인하고 upsert 를 빠뜨렸음 — 그쪽 문서에도 남길 것.
+
 ## 2026-11-27 특가쌀 — 라벨을 파레트당 포수로 나눠 인쇄 (v3.87)
 
 - **계기**: 연천쌀 762포처럼 여러 파레트로 들어오는 품목은 파레트마다 검수하고 라벨을 붙여야 하는데, 라벨이 품목당 한 장("762포")만 나와 붙일 수 없었다.

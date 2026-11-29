@@ -1221,7 +1221,7 @@ async function erpLogout() {
 <!-- 사이드바 -->
 <aside class="sidebar" id="sidebar">
     <div class="sidebar-logo">
-        <h1>ERP 품목관리 <span id="appVersionLabel" style="font-size:0.5em;color:var(--text-muted);font-weight:400;">v3.88 · 직원용 품목 조회 연결</span></h1>
+        <h1>ERP 품목관리 <span id="appVersionLabel" style="font-size:0.5em;color:var(--text-muted);font-weight:400;">v3.89 · 품목 서버 저장 upsert→update/insert (매입가 차단 호환)</span></h1>
         <p>견적서 분석 & 동기화</p>
     </div>
 
@@ -3964,9 +3964,10 @@ async function saveProduct() {
             const savedProduct = products.find(p => p.code === code);
             if (savedProduct) {
                 const payload = buildProductPayload(savedProduct);
-                const upsertRes = await db.from('products').upsert(payload, { onConflict: 'code' });
-                if (upsertRes.error) {
-                    throw new Error('DB 저장 실패: ' + upsertRes.error.message);
+                // v3.86: upsert 금지 → writeProductsToServer (있으면 update · 없으면 insert)
+                const wres = await writeProductsToServer([payload]);
+                if (wres.failed.length > 0) {
+                    throw new Error('DB 저장 실패: ' + (wres.errors[0] || '원인 불명'));
                 }
                 // 서버 반영 완료 → 기준 스냅샷 갱신 (다음 자동 동기화에서 중복 업로드 방지)
                 if (syncBaseline) syncBaseline.set(code, JSON.stringify(payload));
@@ -6145,6 +6146,46 @@ function buildProductPayload(p) {
     return payload;
 }
 
+// 🚨 v3.86 (2026-11-30): products 쓰기는 upsert 를 쓰지 않는다.
+// 11/25 매입가 외부 차단(플랫폼부 shared/sql/102b)으로 로그인 역할(authenticated)이
+// cost·margin_* 컬럼을 읽지 못하게 됐는데, upsert(INSERT … ON CONFLICT DO UPDATE SET x = EXCLUDED.x)는
+// Postgres 규칙상 덮어쓸 컬럼의 SELECT 권한까지 요구해 "permission denied for table products"
+// 로 전부 실패했다(품목 저장·자동 동기화·로컬 전용 업로드 3곳, 11/25 이후 매번).
+// 평범한 UPDATE/INSERT 는 읽기 권한 없이 통과하므로: 있으면 UPDATE(code 로 찾음) → 0건이면 INSERT.
+// 서버 차단(거래처·비회원의 매입가 열람 금지)은 그대로 유지된다.
+// 반환: { failed: [code…], errors: [메시지…] }. 실패 행은 호출한 쪽이 알리고 다음 동기화에서 재시도.
+async function writeProductsToServer(payloads) {
+    const failed = [];
+    const errors = [];
+    if (!db || !payloads || payloads.length === 0) return { failed, errors };
+    const writeOne = async function(payload) {
+        // ① UPDATE — code 만 돌려받는다(code 는 읽기 허용 컬럼). 0건이면 서버에 없는 품목.
+        const up = await db.from('products').update(payload).eq('code', payload.code).select('code');
+        if (up.error) return up.error.message;
+        if (up.data && up.data.length > 0) return null;
+        // ② INSERT — 신규 품목. ON CONFLICT 없이 넣는다.
+        const ins = await db.from('products').insert(payload);
+        return ins.error ? ins.error.message : null;
+    };
+    // 20개씩 동시에 (순서 무관)
+    for (let i = 0; i < payloads.length; i += 20) {
+        const chunk = payloads.slice(i, i + 20);
+        const results = await Promise.all(chunk.map(async function(payload) {
+            let msg = await writeOne(payload);
+            if (msg) { // 한 번 재시도 (일시적 네트워크/과부하 대응)
+                await new Promise(r => setTimeout(r, 500));
+                msg = await writeOne(payload);
+            }
+            return msg;
+        }));
+        results.forEach(function(msg, idx) {
+            if (msg) { failed.push(chunk[idx].code); errors.push(msg); }
+        });
+    }
+    if (failed.length > 0) console.error('품목 서버 저장 실패 ' + failed.length + '건:', errors[0]);
+    return { failed, errors };
+}
+
 function autoSyncToSupabase() {
     // 연속 저장 시 마지막 것만 동기화 (디바운스 2초)
     clearTimeout(syncTimer);
@@ -6252,25 +6293,14 @@ async function runSupabaseSync() {
             }
         }
 
-        // 50개씩 배치 upsert. 실패 배치는 한 번 재시도 후에도 실패하면
+        // v3.86: 행마다 update(없으면 insert) — writeProductsToServer 가 재시도까지 맡는다.
         // 실패한 코드 목록을 모아 사용자에게 통보 (부분 실행 조용한 실패 방지).
         // 성공한 행만 스냅샷 갱신 → 실패분은 다음 동기화에서 자동 재시도.
-        const failedCodes = [];
-        for (let i = 0; i < dirty.length; i += 50) {
-            const chunk = dirty.slice(i, i + 50);
-            const chunkPayloads = chunk.map(d => d.payload);
-            let res = await db.from('products').upsert(chunkPayloads, { onConflict: 'code' });
-            if (res.error) {
-                // 한 번 재시도 (일시적 네트워크/과부하 대응)
-                await new Promise(r => setTimeout(r, 500));
-                res = await db.from('products').upsert(chunkPayloads, { onConflict: 'code' });
-            }
-            if (res.error) {
-                console.error('배치 upsert 실패 (재시도 후):', res.error.message);
-                chunk.forEach(d => failedCodes.push(d.code));
-            } else if (syncBaseline) {
-                chunk.forEach(d => syncBaseline.set(d.code, d.key));
-            }
+        const wres = await writeProductsToServer(dirty.map(d => d.payload));
+        const failedCodes = wres.failed;
+        if (syncBaseline) {
+            const failedSet = new Set(failedCodes);
+            dirty.forEach(d => { if (!failedSet.has(d.code)) syncBaseline.set(d.code, d.key); });
         }
         if (failedCodes.length > 0) {
             const sample = failedCodes.slice(0, 3).join(', ');
@@ -8514,9 +8544,9 @@ async function autoSyncOnLoad() {
                     margin_value: (p.marginValue === null || p.marginValue === undefined) ? null : Number(p.marginValue)
                 } : {})
             }));
-            for (let i = 0; i < batch.length; i += 50) {
-                await db.from('products').upsert(batch.slice(i, i + 50), { onConflict: 'code' });
-            }
+            // v3.86: upsert 금지 → writeProductsToServer. 실패분은 스냅샷에 없으니 다음 동기화에서 재시도.
+            const wres = await writeProductsToServer(batch);
+            if (wres.failed.length > 0) console.warn('로컬 전용 품목 업로드 실패 ' + wres.failed.length + '건:', wres.errors[0]);
         }
 
         // 2) 매입처 양방향 병합
