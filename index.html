@@ -1221,7 +1221,7 @@ async function erpLogout() {
 <!-- 사이드바 -->
 <aside class="sidebar" id="sidebar">
     <div class="sidebar-logo">
-        <h1>ERP 품목관리 <span id="appVersionLabel" style="font-size:0.5em;color:var(--text-muted);font-weight:400;">v3.82 · 특가쌀 라벨에 상품명 칸 추가 (품종은 손으로 적는 빈칸)</span></h1>
+        <h1>ERP 품목관리 <span id="appVersionLabel" style="font-size:0.5em;color:var(--text-muted);font-weight:400;">v3.90 · 매입처 경영박사코드 upsert→update/insert (매입가 차단 호환)</span></h1>
         <p>견적서 분석 & 동기화</p>
     </div>
 
@@ -1451,6 +1451,10 @@ async function erpLogout() {
                     <option value="self">자체매입</option>
                 </select>
             </div>
+            <div class="form-group">
+                <label>경영박사 거래처코드</label>
+                <input type="text" id="vendorErpCode" maxlength="10" style="width:120px" placeholder="6218" title="매입 엑셀(외상매입)에 찍히는 거래처관리코드. 야채 중도매인처럼 전표를 뽑는 매입처만 채우면 됩니다.">
+            </div>
             <div class="form-group" style="justify-content:flex-end;">
                 <label>&nbsp;</label>
                 <button class="btn btn-primary" onclick="addVendor()">추가</button>
@@ -1461,7 +1465,7 @@ async function erpLogout() {
         <h3>매입처 목록</h3>
         <div class="table-wrap">
             <table>
-                <thead><tr><th>업체코드</th><th>업체명</th><th>구분</th><th>등록 품목수</th><th class="text-center">관리</th></tr></thead>
+                <thead><tr><th>업체코드</th><th>업체명</th><th>구분</th><th>경영박사 거래처코드</th><th>등록 품목수</th><th class="text-center">관리</th></tr></thead>
                 <tbody id="vendorTableBody"></tbody>
             </table>
         </div>
@@ -1823,7 +1827,7 @@ async function erpLogout() {
                     <tr>
                         <th style="width:34px;"></th>
                         <th style="width:95px;">관리코드</th><th>품목</th><th style="width:80px;">규격</th><th style="width:60px;">단위</th>
-                        <th style="width:160px;">마진</th>
+                        <th style="width:225px;" title="🔒 고정 마진 · 단위 · ⏳ 오늘 적용값">마진 <span style="font-weight:400;font-size:0.72rem;color:var(--text-muted);">(고정 · 오늘)</span></th>
                         <th class="text-right" style="width:105px;">오늘 경매가</th>
                         <!-- 직전에 실제로 값이 들어온 날의 경매가. 중도매인이 시세가 안 변하면
                              값을 안 넣으므로 '달력상 어제'가 아니라 '마지막으로 저장된 경매가' 다. -->
@@ -3964,9 +3968,10 @@ async function saveProduct() {
             const savedProduct = products.find(p => p.code === code);
             if (savedProduct) {
                 const payload = buildProductPayload(savedProduct);
-                const upsertRes = await db.from('products').upsert(payload, { onConflict: 'code' });
-                if (upsertRes.error) {
-                    throw new Error('DB 저장 실패: ' + upsertRes.error.message);
+                // v3.86: upsert 금지 → writeProductsToServer (있으면 update · 없으면 insert)
+                const wres = await writeProductsToServer([payload]);
+                if (wres.failed.length > 0) {
+                    throw new Error('DB 저장 실패: ' + (wres.errors[0] || '원인 불명'));
                 }
                 // 서버 반영 완료 → 기준 스냅샷 갱신 (다음 자동 동기화에서 중복 업로드 방지)
                 if (syncBaseline) syncBaseline.set(code, JSON.stringify(payload));
@@ -4444,6 +4449,7 @@ function renderVendors() {
             <td style="font-weight:600;color:var(--accent);">${esc(v.code)}</td>
             <td>${esc(v.name)}</td>
             <td><span class="badge ${v.type === 'self' ? 'badge-self' : 'badge-external'}">${v.type === 'self' ? '자체매입' : '외부매입'}</span></td>
+            <td><input type="text" value="${esc(v.erpCode || '')}" maxlength="10" placeholder="-" style="width:90px;padding:4px 6px;" onchange="updateVendorErpCode('${esc(v.code)}', this.value)" title="매입 엑셀(외상매입)의 거래처관리코드 — 고치면 바로 저장됩니다"></td>
             <td>${count}</td>
             <td class="text-center">
                 ${v.code === 'JG' ? '<span style="color:var(--text-muted);">-</span>' : `<button class="btn btn-danger btn-sm" onclick="deleteVendor('${esc(v.code)}')">삭제</button>`}
@@ -4459,11 +4465,29 @@ function addVendor() {
     if (!code || code.length !== 2) { alert('업체코드는 2자리 영문이어야 합니다.'); return; }
     if (!name) { alert('업체명을 입력하세요.'); return; }
     if (vendors.find(v => v.code === code)) { alert('이미 존재하는 업체코드입니다.'); return; }
-    vendors.push({ code, name, type });
+    const erpCode = (document.getElementById('vendorErpCode')?.value || '').trim();
+    vendors.push({ code, name, type, erpCode });
     saveAll();
     renderVendors();
     document.getElementById('vendorCode').value = '';
     document.getElementById('vendorName').value = '';
+    if (document.getElementById('vendorErpCode')) document.getElementById('vendorErpCode').value = '';
+}
+
+/**
+ * 매입처의 경영박사 거래처코드 저장 (2026-12-09)
+ *   매입 엑셀(외상매입)은 품목 → 매입처 → 이 코드 순으로 거래처관리코드를 찾는다.
+ *   예전엔 야채 4곳만 프로그램 안에 고정돼 있어 새 업체(491 인천콩나물)가 생길 때마다 전표에서 빠졌다.
+ */
+function updateVendorErpCode(code, value) {
+    const v = vendors.find(vd => vd.code === code);
+    if (!v) return;
+    const next = String(value || '').trim();
+    if (next && !/^\d{1,10}$/.test(next)) { alert('경영박사 거래처코드는 숫자만 입력하세요. (예: 6218)'); renderVendors(); return; }
+    if ((v.erpCode || '') === next) return;
+    v.erpCode = next;
+    saveAll();
+    showToast(`매입처 [${code} ${v.name}] 경영박사 코드 ${next || '삭제'} 저장`, 'success');
 }
 
 function deleteVendor(code) {
@@ -5861,7 +5885,7 @@ async function uploadToSupabase() {
         syncLog(`매입처 ${vendors.length}개 업로드 중...`);
         for (const v of vendors) {
             const { error } = await db.from('vendors')
-                .upsert({ code: v.code, name: v.name, type: v.type }, { onConflict: 'code' });
+                .upsert({ code: v.code, name: v.name, type: v.type, erp_code: v.erpCode || null }, { onConflict: 'code' });
             if (error) syncLog(`  매입처 [${v.code}] 오류: ${error.message}`);
         }
         syncLog('매입처 업로드 완료');
@@ -6000,15 +6024,16 @@ async function downloadFromSupabase() {
         if (vendorErr) throw vendorErr;
 
         vendors = vendorData.map(v => ({
-            code: v.code, name: v.name, type: v.type
+            code: v.code, name: v.name, type: v.type, erpCode: v.erp_code || ''
         }));
         syncLog(`매입처 ${vendors.length}개 다운로드 완료`);
 
         // 2) 품목 다운로드
         syncLog('품목 다운로드 중...');
         const { data: productData, error: productErr } = await db
-            .from('products').select('*').order('code');
+            .from('products_internal').select('*').order('code');
         if (productErr) throw productErr;
+        if (!productData?.length) throw new Error('직원용 품목 조회 결과가 비어 있습니다. 직원 로그인 상태를 확인해 주세요.');
 
         products = productData.map(p => ({
             code: p.code,
@@ -6038,6 +6063,11 @@ async function downloadFromSupabase() {
             // 마진을 손으로 고친 납품일 — 그날 [전체 적용] 에서 빠진다 ('오늘만 조정').
             // 다음날이면 날짜가 지나 자동 무시 → 기본 마진으로 복귀.
             marginTouchedOn: p.margin_touched_on || null,
+            // ⏳ 오늘 적용값 — 고정 마진은 두고 그 납품일 하루만 쓰는 마진 (2026-11-20).
+            //   날짜(marginTodayOn)가 대상 납품일과 같을 때만 살아 있고, 지나면 자동 무시된다.
+            marginTodayType: p.margin_today_type || null,
+            marginTodayValue: (p.margin_today_value === null || p.margin_today_value === undefined) ? null : Number(p.margin_today_value),
+            marginTodayOn: p.margin_today_on || null,
             // 동일품목 그룹 — 컬럼 존재 시에만
             ...(p.same_group !== undefined ? { sameGroup: p.same_group } : {})
         }));
@@ -6134,7 +6164,13 @@ function buildProductPayload(p) {
             margin_value: (p.marginValue === null || p.marginValue === undefined) ? null : Number(p.marginValue)
         } : {}),
         // '오늘만 조정' 표시일 — 있을 때만 전송 (컬럼 마이그레이션 전이어도 upsert 안 깨지게)
-        ...(p.marginTouchedOn ? { margin_touched_on: p.marginTouchedOn } : {})
+        ...(p.marginTouchedOn ? { margin_touched_on: p.marginTouchedOn } : {}),
+        // ⏳ 오늘 적용값 — 날짜가 있을 때만 전송 (컬럼 마이그레이션 전이어도 upsert 안 깨지게)
+        ...(p.marginTodayOn ? {
+            margin_today_type: p.marginTodayType || null,
+            margin_today_value: (p.marginTodayValue === null || p.marginTodayValue === undefined) ? null : Number(p.marginTodayValue),
+            margin_today_on: p.marginTodayOn
+        } : {})
     };
     // sort_order / pack_size 는 DB에 NOT NULL 제약 + 기본값이 있는 컬럼이라
     // null 을 보내면 not-null constraint 위반으로 upsert 자체가 실패.
@@ -6142,6 +6178,46 @@ function buildProductPayload(p) {
     if (p.sortOrder != null) payload.sort_order = p.sortOrder;
     if (p.packSize != null) payload.pack_size = p.packSize;
     return payload;
+}
+
+// 🚨 v3.86 (2026-11-30): products 쓰기는 upsert 를 쓰지 않는다.
+// 11/25 매입가 외부 차단(플랫폼부 shared/sql/102b)으로 로그인 역할(authenticated)이
+// cost·margin_* 컬럼을 읽지 못하게 됐는데, upsert(INSERT … ON CONFLICT DO UPDATE SET x = EXCLUDED.x)는
+// Postgres 규칙상 덮어쓸 컬럼의 SELECT 권한까지 요구해 "permission denied for table products"
+// 로 전부 실패했다(품목 저장·자동 동기화·로컬 전용 업로드 3곳, 11/25 이후 매번).
+// 평범한 UPDATE/INSERT 는 읽기 권한 없이 통과하므로: 있으면 UPDATE(code 로 찾음) → 0건이면 INSERT.
+// 서버 차단(거래처·비회원의 매입가 열람 금지)은 그대로 유지된다.
+// 반환: { failed: [code…], errors: [메시지…] }. 실패 행은 호출한 쪽이 알리고 다음 동기화에서 재시도.
+async function writeProductsToServer(payloads) {
+    const failed = [];
+    const errors = [];
+    if (!db || !payloads || payloads.length === 0) return { failed, errors };
+    const writeOne = async function(payload) {
+        // ① UPDATE — code 만 돌려받는다(code 는 읽기 허용 컬럼). 0건이면 서버에 없는 품목.
+        const up = await db.from('products').update(payload).eq('code', payload.code).select('code');
+        if (up.error) return up.error.message;
+        if (up.data && up.data.length > 0) return null;
+        // ② INSERT — 신규 품목. ON CONFLICT 없이 넣는다.
+        const ins = await db.from('products').insert(payload);
+        return ins.error ? ins.error.message : null;
+    };
+    // 20개씩 동시에 (순서 무관)
+    for (let i = 0; i < payloads.length; i += 20) {
+        const chunk = payloads.slice(i, i + 20);
+        const results = await Promise.all(chunk.map(async function(payload) {
+            let msg = await writeOne(payload);
+            if (msg) { // 한 번 재시도 (일시적 네트워크/과부하 대응)
+                await new Promise(r => setTimeout(r, 500));
+                msg = await writeOne(payload);
+            }
+            return msg;
+        }));
+        results.forEach(function(msg, idx) {
+            if (msg) { failed.push(chunk[idx].code); errors.push(msg); }
+        });
+    }
+    if (failed.length > 0) console.error('품목 서버 저장 실패 ' + failed.length + '건:', errors[0]);
+    return { failed, errors };
 }
 
 function autoSyncToSupabase() {
@@ -6251,25 +6327,14 @@ async function runSupabaseSync() {
             }
         }
 
-        // 50개씩 배치 upsert. 실패 배치는 한 번 재시도 후에도 실패하면
+        // v3.86: 행마다 update(없으면 insert) — writeProductsToServer 가 재시도까지 맡는다.
         // 실패한 코드 목록을 모아 사용자에게 통보 (부분 실행 조용한 실패 방지).
         // 성공한 행만 스냅샷 갱신 → 실패분은 다음 동기화에서 자동 재시도.
-        const failedCodes = [];
-        for (let i = 0; i < dirty.length; i += 50) {
-            const chunk = dirty.slice(i, i + 50);
-            const chunkPayloads = chunk.map(d => d.payload);
-            let res = await db.from('products').upsert(chunkPayloads, { onConflict: 'code' });
-            if (res.error) {
-                // 한 번 재시도 (일시적 네트워크/과부하 대응)
-                await new Promise(r => setTimeout(r, 500));
-                res = await db.from('products').upsert(chunkPayloads, { onConflict: 'code' });
-            }
-            if (res.error) {
-                console.error('배치 upsert 실패 (재시도 후):', res.error.message);
-                chunk.forEach(d => failedCodes.push(d.code));
-            } else if (syncBaseline) {
-                chunk.forEach(d => syncBaseline.set(d.code, d.key));
-            }
+        const wres = await writeProductsToServer(dirty.map(d => d.payload));
+        const failedCodes = wres.failed;
+        if (syncBaseline) {
+            const failedSet = new Set(failedCodes);
+            dirty.forEach(d => { if (!failedSet.has(d.code)) syncBaseline.set(d.code, d.key); });
         }
         if (failedCodes.length > 0) {
             const sample = failedCodes.slice(0, 3).join(', ');
@@ -6280,7 +6345,7 @@ async function runSupabaseSync() {
         // 매입처 — 달라진 것만 (품목과 같은 원리)
         const vendorDirty = [];
         for (const v of vendors) {
-            const payload = { code: v.code, name: v.name, type: v.type };
+            const payload = { code: v.code, name: v.name, type: v.type, erp_code: v.erpCode || null };
             const key = JSON.stringify(payload);
             if (!vendorBaseline || vendorBaseline.get(v.code) !== key) {
                 vendorDirty.push({ code: v.code, payload: payload, key: key });
@@ -8427,7 +8492,7 @@ async function autoSyncOnLoad() {
 
         // 1) 품목 양방향 병합 — cloud fetch 먼저, 실패 시 로컬 데이터 손대지 않음
         const { data: productData, error: productErr } = await db
-            .from('products').select('*').order('code');
+            .from('products_internal').select('*').order('code');
         if (productErr || !productData) {
             console.warn('[동기화] products fetch 실패 — 로컬 데이터 유지:',
                 productErr && productErr.message);
@@ -8455,6 +8520,11 @@ async function autoSyncOnLoad() {
             marginValue: (p.margin_value === null || p.margin_value === undefined) ? null : Number(p.margin_value),
             marginLocked: p.margin_locked === true,
             marginTouchedOn: p.margin_touched_on || null,
+            // ⏳ 오늘 적용값 — 고정 마진은 두고 그 납품일 하루만 쓰는 마진 (2026-11-20).
+            //   날짜(marginTodayOn)가 대상 납품일과 같을 때만 살아 있고, 지나면 자동 무시된다.
+            marginTodayType: p.margin_today_type || null,
+            marginTodayValue: (p.margin_today_value === null || p.margin_today_value === undefined) ? null : Number(p.margin_today_value),
+            marginTodayOn: p.margin_today_on || null,
             // 동일품목 그룹 — DB에 same_group 컬럼이 있을 때만 매핑
             // (마이그레이션 전에는 필드 자체를 안 만들어 payload 에서도 빠지게)
             ...(p.same_group !== undefined ? { sameGroup: p.same_group } : {})
@@ -8513,25 +8583,25 @@ async function autoSyncOnLoad() {
                     margin_value: (p.marginValue === null || p.marginValue === undefined) ? null : Number(p.marginValue)
                 } : {})
             }));
-            for (let i = 0; i < batch.length; i += 50) {
-                await db.from('products').upsert(batch.slice(i, i + 50), { onConflict: 'code' });
-            }
+            // v3.86: upsert 금지 → writeProductsToServer. 실패분은 스냅샷에 없으니 다음 동기화에서 재시도.
+            const wres = await writeProductsToServer(batch);
+            if (wres.failed.length > 0) console.warn('로컬 전용 품목 업로드 실패 ' + wres.failed.length + '건:', wres.errors[0]);
         }
 
         // 2) 매입처 양방향 병합
         const { data: vendorData } = await db.from('vendors').select('*').order('code');
         if (vendorData) {
-            const cloudVendors = vendorData.map(v => ({ code: v.code, name: v.name, type: v.type }));
+            const cloudVendors = vendorData.map(v => ({ code: v.code, name: v.name, type: v.type, erpCode: v.erp_code || '' }));
             const cloudVendorCodes = new Set(cloudVendors.map(v => v.code));
             const localOnlyVendors = vendors.filter(v => !cloudVendorCodes.has(v.code));
             vendors = [...cloudVendors, ...localOnlyVendors];
             // 서버 기준 스냅샷 (v3.18) — localOnly 제외 이유는 품목과 동일
             vendorBaseline = new Map(cloudVendors.map(v =>
-                [v.code, JSON.stringify({ code: v.code, name: v.name, type: v.type })]));
+                [v.code, JSON.stringify({ code: v.code, name: v.name, type: v.type, erp_code: v.erpCode || null })]));
 
             if (localOnlyVendors.length > 0) {
                 for (const v of localOnlyVendors) {
-                    await db.from('vendors').upsert({ code: v.code, name: v.name, type: v.type }, { onConflict: 'code' });
+                    await db.from('vendors').upsert({ code: v.code, name: v.name, type: v.type, erp_code: v.erpCode || null }, { onConflict: 'code' });
                 }
             }
         }
@@ -10127,7 +10197,14 @@ function vphExport() {
 }
 
 // 중도매인 코드(관리코드 앞3자리) → 이름 (필터 표기용)
-var VM_VENDOR_NAMES = { '295': '엽채·일반', '284': '구황작물', '237': '무', '490': '나물집' };
+var VM_VENDOR_NAMES = { '295': '엽채·일반', '284': '구황작물', '237': '무', '490': '나물집', '491': '인천콩나물' };
+/** 앞 3자리 → 표시 이름. 매입처 화면의 업체명 우선(야채는 앞 3자리 ↔ 매입처 1:1), 숫자만 적힌 이름이면 옛 고정표 */
+function vmVendorLabel(prefix) {
+    var p = vmGetVegProducts().find(function(x) { return String(x.code).slice(0, 3) === prefix && x.vendorCode; });
+    var vd = p ? vendors.find(function(v) { return v.code === p.vendorCode; }) : null;
+    if (vd && vd.name && !/^\d+$/.test(String(vd.name).trim())) return vd.name;
+    return VM_VENDOR_NAMES[prefix] || '';
+}
 
 function initVegMarginTab() {
     // 기본 마진 칸 — 지난번에 쓴 값이 그대로 뜨게 한다.
@@ -10181,7 +10258,8 @@ function initVegMarginTab() {
         });
         prefixes.sort();
         vsel.innerHTML = '<option value="">중도매인 전체</option>' + prefixes.map(function(v) {
-            return '<option value="' + v + '">' + v + (VM_VENDOR_NAMES[v] ? ' ' + VM_VENDOR_NAMES[v] : '') + '</option>';
+            var label = vmVendorLabel(v);
+            return '<option value="' + v + '">' + v + (label ? ' ' + label : '') + '</option>';
         }).join('');
     }
     renderVegMarginList();
@@ -10306,8 +10384,11 @@ function vmFiltered() {
 function vmCalcSell(p, cost, mType, mVal) {
     if (!cost || cost <= 0) return 0;
     var useLot = (mType === 'rate' || mType === 'amount');
-    var type = useLot ? mType : p.marginType;
-    var v = Number(useLot ? mVal : p.marginValue) || 0;
+    // ⏳ 오늘 적용값 — 몫 마진이 없을 때, 오늘 납품일짜리 값이 살아 있으면 고정 마진 대신 그걸 쓴다 (2026-11-20).
+    //   고정값(p.marginType/Value)은 건드리지 않는다. 내일이면 날짜가 달라 자동으로 고정값으로 돌아간다.
+    var useToday = !useLot && vmTodayMarginActive(p);
+    var type = useLot ? mType : (useToday ? (p.marginTodayType || p.marginType) : p.marginType);
+    var v = Number(useLot ? mVal : (useToday ? p.marginTodayValue : p.marginValue)) || 0;
     var raw = 0;
     if (type === 'amount') raw = cost + v;
     else if (type === 'rate') raw = cost * (1 + v / 100);
@@ -10329,12 +10410,14 @@ function renderVegMarginList() {
         var lockCnt = all.filter(function(p) { return p.marginLocked; }).length;
         var ordCnt = vmOrderQty ? all.filter(function(p) { return vmOrderQty[String(p.code).trim()] > 0; }).length : 0;
         var touchCnt = all.filter(function(p) { return !p.marginLocked && vmTouchedToday(p); }).length;
+        var todayCnt = all.filter(vmTodayMarginActive).length;
         var sv = vmSortValue();
         var cmpCnt = (sv === 'drop' || sv === 'rise')
             ? list.filter(function(p) { return vmChangePct(p) !== null; }).length : 0;
         cntEl.textContent = '(전체 ' + all.length + '개 · 마진설정 ' + setCnt + '개 · 표시 ' + list.length + '개' +
                             (ordCnt ? ' · 📦 오늘 주문 ' + ordCnt + '개' : '') +
                             (touchCnt ? ' · ⏳ 오늘조정 ' + touchCnt + '개' : '') +
+                            (todayCnt ? ' · ⏳ 오늘값 ' + todayCnt + '개' : '') +
                             (lockCnt ? ' · 🔒 고정 ' + lockCnt + '개' : '') +
                             (sv === 'drop' ? ' · ▼ 많이 내린 순 (' + cmpCnt + '개 비교가능)' : '') +
                             (sv === 'rise' ? ' · ▲ 많이 오른 순 (' + cmpCnt + '개 비교가능)' : '') + ')';
@@ -10352,6 +10435,9 @@ function renderVegMarginList() {
         var mType = p.marginType || 'rate';
         var mVal = (p.marginValue === null || p.marginValue === undefined) ? '' : p.marginValue;
         var touchedToday = vmTouchedToday(p);
+        // ⏳ 오늘 적용값 — 날짜가 지난 값은 빈 칸으로 보인다 (계산에서도 무시된다)
+        var todayActive = vmTodayMarginActive(p);
+        var tdVal = todayActive ? p.marginTodayValue : '';
         var c = esc(p.code);
         // 경매가 칸 아래 꼬리표 — 오늘 값이 아니면 언제 것인지, 자릿수가 의심되면 왜 그런지 보여준다.
         //   숫자만 보면 오늘 받은 값인지 지난 값인지 구분이 안 돼서 옛 값이 조용히 살아남았다.
@@ -10424,7 +10510,14 @@ function renderVegMarginList() {
                 '<select onchange="vmSetMargin(\'' + c + '\', null, this.value)" style="padding:4px;font-size:0.78rem;">' +
                     '<option value="rate"' + (mType === 'rate' ? ' selected' : '') + '>%</option>' +
                     '<option value="amount"' + (mType === 'amount' ? ' selected' : '') + '>원</option>' +
-                '</select></div></td>' +
+                '</select>' +
+                // ⏳ 오늘 적용값 — 고정값은 두고 오늘 납품일 하루만 이 값으로 판매가를 매긴다 (2026-11-20).
+                //   단위는 왼쪽 고정 마진 단위와 같다. 비우면 고정값으로 돌아간다.
+                '<input type="number" value="' + tdVal + '" onchange="vmSetTodayMargin(\'' + c + '\', this.value)" placeholder="오늘" ' +
+                    'title="오늘 적용값 — 고정 마진은 그대로 두고 오늘 납품일 하루만 이 값(' + (mType === 'amount' ? '원' : '%') + ')으로 판매가를 계산합니다. 내일이면 자동으로 고정값으로 돌아갑니다. 비우면 바로 고정값." ' +
+                    'style="width:58px;padding:4px 6px;font-size:0.8rem;border-color:#7fb3e0;' +
+                    (todayActive ? 'background:#e3f0ff;font-weight:700;color:#1a5f9e;' : '') + '">' +
+                '</div></td>' +
             '<td class="text-right"><input type="number" value="' + (cost || '') + '" onchange="vmSetCost(\'' + c + '\', this.value)" style="width:88px;padding:4px 6px;text-align:right;font-size:0.8rem;' +
                 (t.suspect ? 'border:2px solid var(--danger);background:#fdecea;' : (t.fromDate ? 'background:#fdf6e3;' : '')) + '">' + badge + '</td>' +
             '<td class="text-right">' + prevCell + '</td>' +
@@ -10575,7 +10668,10 @@ function vmBizRows(p, baseSell, baseCost) {
         else sellCell = '<span style="font-size:0.72rem;">기본가 적용</span>';
         return '<tr style="background:' + (hasLotMargin ? '#eaf4ff' : '#f2f8fd') + ';">' +
             '<td></td><td></td>' +
-            '<td colspan="3" style="font-size:0.78rem;color:#1a5f9e;font-weight:600;padding-left:14px;">' +
+            // 2026-11-20 지침 글이 길면(예: '깻잎 가격상관없음 상태 좋은거로 부탁드립니다')
+            //   표가 화면보다 넓어져 품목·판매가가 가로로 잘려 나갔다. 표 칸은 전부
+            //   줄바꿈 금지(nowrap)라서 이 칸만 줄바꿈을 허용해 칸 안에서 접히게 한다.
+            '<td colspan="3" style="font-size:0.78rem;color:#1a5f9e;font-weight:600;padding-left:14px;white-space:normal;overflow-wrap:anywhere;line-height:1.35;">' +
                 '↳ 🏪 ' + (who ? '<span style="color:#0b4f86;">' + who + '</span> / ' : '') + label +
             '</td>' +
             // 마진 칸 — 품목 줄의 마진 칸과 **같은 모양·같은 크기**로 맞춘다.
@@ -10722,6 +10818,53 @@ function vmDayKey() {
 /** 이 품목이 '오늘' 손으로 조정된 것인지 — [전체 적용] 제외 판단 */
 function vmTouchedToday(p) {
     return !!p.marginTouchedOn && String(p.marginTouchedOn) === vmDayKey();
+}
+
+/**
+ * ⏳ 오늘 적용값이 살아 있는가 — 날짜가 대상 납품일과 같고 값이 들어 있을 때만.
+ *   날짜가 지난 값은 지우지 않고 그냥 무시한다 (몫 마진과 같은 방식).
+ */
+function vmTodayMarginActive(p) {
+    if (!p || !p.marginTodayOn || String(p.marginTodayOn) !== vmDayKey()) return false;
+    return p.marginTodayValue !== null && p.marginTodayValue !== undefined && p.marginTodayValue !== '';
+}
+
+/**
+ * ⏳ 오늘 적용값 — 고정 마진은 그대로 두고 **오늘 납품일 하루만** 다른 마진으로 판매가를 매긴다 (2026-11-20).
+ *
+ * 왜: 무(특) 3,000원 🔒 고정처럼 계속 지킬 값이 있는데, 시세가 폭락한 날(13,000 → 7,000)엔
+ *   더 받고 싶다. 고정값 칸을 고치면 고정값 자체가 바뀌어 내일도 남고, ⏳ 오늘만 조정은
+ *   [전체 적용] 제외 표시일 뿐이라 고정 품목엔 안 통했다.
+ *
+ * 단위는 넣는 순간의 고정 마진 단위(%/원)를 그대로 쓴다 — 칸을 하나만 두려고.
+ * 비우면 바로 고정값으로 돌아간다. 날짜가 키라서 내일이면 자동 복귀, 되돌리는 동작이 없다.
+ * [전체 적용] 은 이 값을 건드리지 않는다 (고정 마진만 바꾼다).
+ */
+async function vmSetTodayMargin(code, value) {
+    var p = products.find(function(x) { return x.code === code; });
+    if (!p) return;
+    var v = (value === '' || value === null || value === undefined) ? null : Number(value);
+    if (v === null || isNaN(v)) {
+        p.marginTodayType = null; p.marginTodayValue = null; p.marginTodayOn = null;
+    } else {
+        p.marginTodayType = p.marginType || 'rate';
+        p.marginTodayValue = v;
+        p.marginTodayOn = vmDayKey();
+    }
+    renderVegMarginList();
+    saveAll();
+    if (!db) return;
+    var r = await db.from('products').update({
+        margin_today_type: p.marginTodayType,
+        margin_today_value: p.marginTodayValue,
+        margin_today_on: p.marginTodayOn
+    }).eq('code', code);
+    if (r.error) {
+        alert('오늘 적용값 저장 실패: ' + r.error.message +
+              '\n\n화면에는 반영됐습니다. [가격 적용] 을 누르면 다시 시도됩니다.' +
+              (/margin_today/.test(r.error.message)
+                ? '\n\n※ supabase_야채_오늘값_컬럼추가.sql 을 먼저 실행해주세요.' : ''));
+    }
 }
 
 /**
@@ -11267,6 +11410,12 @@ async function vmSaveMarginsOnly() {
                 margin_value: (p.marginValue === null || p.marginValue === undefined) ? null : Number(p.marginValue),
                 margin_touched_on: p.marginTouchedOn || null
             };
+            // ⏳ 오늘 적용값 — 날짜가 있는 품목만 같이 올린다 (컬럼 마이그레이션 전엔 안 보내 다른 저장이 안 깨지게)
+            if (p.marginTodayOn) {
+                patch.margin_today_type = p.marginTodayType || null;
+                patch.margin_today_value = (p.marginTodayValue === null || p.marginTodayValue === undefined) ? null : Number(p.marginTodayValue);
+                patch.margin_today_on = p.marginTodayOn;
+            }
             if (sellByCode[p.code]) patch.sell = sellByCode[p.code];
             if (costByCode[p.code]) patch.cost = costByCode[p.code];
             return db.from('products').update(patch).eq('code', p.code);
@@ -11497,6 +11646,12 @@ async function vmApplyPrices() {
             u.margin_value = (p.marginValue === null || p.marginValue === undefined)
                 ? null : Number(p.marginValue);
             u.margin_touched_on = p.marginTouchedOn || null;
+            // ⏳ 오늘 적용값 — 날짜가 있는 품목만 (컬럼 마이그레이션 전엔 안 보내 다른 저장이 안 깨지게)
+            if (p.marginTodayOn) {
+                u.margin_today_type = p.marginTodayType || null;
+                u.margin_today_value = (p.marginTodayValue === null || p.marginTodayValue === undefined) ? null : Number(p.marginTodayValue);
+                u.margin_today_on = p.marginTodayOn;
+            }
         });
         // ② 오늘 경매가가 들어온 품목 — 원가 · 판매가 · 품절
         targets.forEach(function(t) {
@@ -11598,13 +11753,31 @@ async function vmApplyPrices() {
 //   RLS 때문에 브라우저가 주문·경매가를 직접 못 읽으므로 veg_purchase_lines RPC 로 집계 결과를 받고,
 //   거래처 ERP 코드 매핑·계정·부가세·날짜형식은 여기서 붙여 SheetJS 로 .xls(97-2003) 생성.
 // ============================================================
-// 중도매인(관리코드 앞3자리) → ERP 거래처관리코드 매핑 (사용자 제공)
+// 중도매인(관리코드 앞3자리) → ERP 거래처관리코드 — ★ 2026-12-09부터 비상용 폴백.
+//   1순위는 매입처 화면의 [경영박사 거래처코드](vendors.erpCode). 새 업체는 거기에 넣으면 되고 이 표는 안 고쳐도 된다.
+//   (491 인천콩나물이 이 표에 없어서 콩나물·숙주가 전표에서 빠진 사고 → 매입처로 이전)
 var VM_PURCHASE_VENDOR = {
     '295': { erp: '2603', name: '엽채류·일반채소' },
     '284': { erp: '2891', name: '구황작물' },
     '237': { erp: '6065', name: '무 종류' },
-    '490': { erp: '6066', name: '나물집' }
+    '490': { erp: '6066', name: '나물집' },
+    '491': { erp: '6218', name: '인천콩나물' }
 };
+/** 매입 엑셀 거래처 결정: ① 품목의 매입처에 적힌 경영박사 코드 → ② 옛 고정표(앞 3자리) → 없으면 null */
+function vmPurchaseVendorFor(productCode, prefix) {
+    var p = products.find(function(x) { return String(x.code) === String(productCode); });
+    var vd = (p && p.vendorCode) ? vendors.find(function(v) { return v.code === p.vendorCode; }) : null;
+    if (vd && String(vd.erpCode || '').trim()) return { erp: String(vd.erpCode).trim(), name: vd.name };
+    return VM_PURCHASE_VENDOR[String(prefix)] || null;
+}
+/** 제외 사유 안내 — 어디서 고치면 되는지 같이 적는다 */
+function vmPurchaseVendorHint(productCode) {
+    var p = products.find(function(x) { return String(x.code) === String(productCode); });
+    if (!p) return '';
+    var vd = p.vendorCode ? vendors.find(function(v) { return v.code === p.vendorCode; }) : null;
+    if (vd) return ' → 매입처 [' + vd.code + ' ' + vd.name + '] 에 경영박사 코드 없음';
+    return ' → 매입처 미지정';
+}
 // 원본 파일은 IndexedDB, 기존 기준 단가는 localStorage에서 조회한다.
 var purchaseHistoryDbPromise = null;
 var purchaseArchiveSessions = {sajo:null,wonil:null};
@@ -11741,7 +11914,7 @@ function purchaseArchiveWonilUpdate(downloaded) {
     var rows=[];
     ivInvoices.forEach(function(invoice) {
         invoice.items.forEach(function(row) {
-            rows.push({date:invoice.date,code:row.code,name:row.name,spec:row.spec,qty:row.qty,price:row.price,total:row.total,confirmed:row.confirmed});
+            rows.push({date:invoice.date,code:row.code,name:row.name,spec:row.spec,qty:row.qty,price:row.price,total:row.total,confirmed:row.confirmed,taxOverride:row.taxOverride || ''});
         });
     });
     purchaseArchiveUpdate('wonil',{dates:dates,rows:rows,stage:downloaded ? '전표 다운로드' : '인식·확인 중'});
@@ -12529,19 +12702,20 @@ function ivCalculateInvoice(invoice) {
         if (matches.length !== 1) throw new Error(row.lineNumber + '번의 원일푸드 등록 품목을 선택해주세요.');
         var product = matches[0];
         if (row.fingerprint !== ivProductFingerprint(product)) throw new Error(product.name + '의 등록 정보가 변경되었습니다. 품목 연결 확인을 다시 체크해주세요.');
-        if (!['과세','면세'].includes(product.tax)) throw new Error(product.name + '의 과세·면세 정보를 품목 관리에서 확인해주세요.');
+        var tax = row.taxOverride || product.tax;
+        if (!['과세','면세'].includes(tax)) throw new Error(product.name + '의 과세·면세 정보를 확인해주세요.');
         var qty = ivNumber(row.qty,'수량'), price = ivNumber(row.price,'단가'), total = ivNumber(row.total,'금액');
         if (!qty || price < 0 || !Number.isSafeInteger(total) || Math.abs(qty*price-total)>1) throw new Error(row.lineNumber + '번의 수량 × 단가와 금액을 확인해주세요.');
-        var vat = product.tax === '면세' ? 0 : Math.round(total/11);
-        return {source:row,product:product,qty:qty,total:total,vat:vat};
+        var vat = tax === '면세' ? 0 : Math.round(total/11);
+        return {source:row,product:product,tax:tax,qty:qty,total:total,vat:vat};
     });
     var gross = lines.reduce(function(sum,line) { return sum+line.total; },0);
     if (![invoice.net,invoice.vat,invoice.total].every(Number.isSafeInteger) || invoice.net+invoice.vat !== invoice.total) throw new Error('전표의 공급가·부가세·합계를 확인해주세요.');
     if (gross !== invoice.total) throw new Error('품목 합계 ' + gross.toLocaleString('ko-KR') + '원과 전표 합계 ' + invoice.total.toLocaleString('ko-KR') + '원이 다릅니다. 누락된 페이지와 인식 금액을 확인해주세요.');
-    var taxable = lines.filter(function(line) { return line.product.tax === '과세'; });
+    var taxable = lines.filter(function(line) { return line.tax === '과세'; });
     var vatSum = lines.reduce(function(sum,line) { return sum+line.vat; },0);
     var difference = invoice.vat-vatSum;
-    if (Math.abs(difference)>taxable.length) throw new Error('등록 품목의 세구분으로 계산한 부가세가 전표와 다릅니다. 품목 연결·세구분·인식 금액을 확인해주세요.');
+    if (Math.abs(difference)>taxable.length) throw new Error('부가세 불일치: 품목 계산 ' + vatSum.toLocaleString('ko-KR') + '원 / 전표 ' + invoice.vat.toLocaleString('ko-KR') + '원 / 차액 ' + difference.toLocaleString('ko-KR') + '원. 각 행의 세구분(등록값 기본)과 원본 금액을 대조해주세요. 세구분 변경은 이 전표에만 적용됩니다.');
     // 전표별 부가세 합계에 맞춰 과세 행의 원 단위 반올림 차이만 배분한다.
     var sign = Math.sign(difference);
     taxable.sort(function(a,b) { return sign*((b.total/11-b.vat)-(a.total/11-a.vat)); });
@@ -12599,9 +12773,16 @@ function ivChangeRow(invoiceIndex,rowIndex,field,value) {
         row.fingerprint = row.confirmed ? ivProductFingerprint(matches[0]) : null;
         row.remembered = false;
     }
+    else if (field === 'taxOverride') {
+        if (!['','과세','면세'].includes(value)) return;
+        row.taxOverride = value;
+        row.confirmed = false;
+        row.remembered = false;
+    }
     else if (['qty','price','total'].includes(field)) row[field] = value === '' ? NaN : Number(value);
     else {
         row[field] = value.trim();
+        delete row.taxOverride;
         row.confirmed = false;
         row.remembered = false;
         if (field === 'name' || field === 'spec') Object.assign(row,ivSuggestProduct(row));
@@ -12673,13 +12854,16 @@ function ivRenderInvoices() {
             cells += '<td>' + ivInput(row.code,'text',prefix+'\'code\',this.value)','list="ivProductOptions" placeholder="품명 또는 코드로 검색"') + '<small class="iv-product-help">' + escapeHtml(product ? product.name + ' · ' + (product.spec || '규격 미등록') : '품명으로 검색해 등록된 품목을 선택해주세요.') + '</small>';
             if (product && ivNormalize(row.spec)!==ivNormalize(product.spec)) cells += '<span class="iv-spec-notice">규격 확인 · 전표 ' + escapeHtml(row.spec || '표기 없음') + ' / 등록 ' + escapeHtml(product.spec || '표기 없음') + '</span>';
             cells += '</td>';
-            cells += '<td>' + escapeHtml(product ? product.tax || '미등록' : '—') + '</td><td><label class="iv-confirm"><input type="checkbox" ' + (row.confirmed ? 'checked ' : '') + 'onchange="' + prefix + '\'confirmed\',this.checked)"> 확인</label><small class="iv-confirm-help">' + (row.remembered ? '기억한 연결' : row.confirmed ? '확인한 연결' : '처음 연결 · 확인 필요') + '</small></td>';
+            var taxOptions=[['','등록값 (' + (product ? product.tax || '미등록' : '—') + ')'],['과세','과세'],['면세','면세']].map(function(option) {
+                return '<option value="' + option[0] + '"' + ((row.taxOverride || '')===option[0] ? ' selected' : '') + '>' + escapeHtml(option[1]) + '</option>';
+            }).join('');
+            cells += '<td><select class="iv-input" title="원본과 대조해 선택합니다. 변경은 이 전표에만 적용됩니다." onchange="' + prefix + '\'taxOverride\',this.value)">' + taxOptions + '</select></td><td><label class="iv-confirm"><input type="checkbox" ' + (row.confirmed ? 'checked ' : '') + 'onchange="' + prefix + '\'confirmed\',this.checked)"> 확인</label><small class="iv-confirm-help">' + (row.remembered ? '기억한 연결' : row.confirmed ? '확인한 연결' : '처음 연결 · 확인 필요') + '</small></td>';
             cells += '<td><button type="button" class="btn btn-outline btn-sm" onclick="ivRemoveRow(' + invoiceIndex + ',' + rowIndex + ')">행 삭제</button></td>';
             return '<tr' + (comparison.changed ? ' class="iv-price-changed"' : '') + '>' + cells + '</tr>';
         }).join('');
         var confirmedCount=invoice.items.filter(function(row) { return row.confirmed; }).length;
         var summary='<p class="iv-link-summary">품목 연결 확인 ' + confirmedCount + '/' + invoice.items.length + '건' + (missingCount ? ' · 등록 품목 선택 필요 ' + missingCount + '건' : '') + '</p>';
-        var columns=[52,220,140,80,180,116,340,70,150,90].map(function(width) { return '<col style="width:'+width+'px;">'; }).join('');
+        var columns=[52,220,140,80,180,116,340,155,150,90].map(function(width) { return '<col style="width:'+width+'px;">'; }).join('');
         if (!body && invoice.items.length) body='<tr><td colspan="10">변동된 품목이 없습니다. 전체 품목은 필터를 해제하면 확인할 수 있습니다.</td></tr>';
         return headers + summary + '<div class="table-wrap" id="ivTableWrap' + invoiceIndex + '" style="overflow:auto;"><table class="iv-table"><colgroup>' + columns + '</colgroup><thead><tr><th>순번</th><th>전표 품명</th><th>규격</th><th>수량</th><th>단가(포함)</th><th>금액(포함)</th><th>등록 품목코드</th><th>세구분</th><th>품목 연결</th><th>수정</th></tr></thead><tbody>' + body + '</tbody></table></div><button type="button" class="btn btn-outline btn-sm" style="margin:12px 0;" onclick="ivAddRow(' + invoiceIndex + ')">품목 추가</button>';
     }).join('');
@@ -12760,8 +12944,8 @@ async function vmExportPurchaseXls() {
         var unmapped = [];
         var byVendor = {};
         lines.forEach(function(l) {
-            var v = VM_PURCHASE_VENDOR[String(l.vendor_prefix)];
-            if (!v) { unmapped.push(l.product_code + ' ' + (l.product_name || '')); return; }
+            var v = vmPurchaseVendorFor(l.product_code, l.vendor_prefix);
+            if (!v) { unmapped.push(l.product_code + ' ' + (l.product_name || '') + vmPurchaseVendorHint(l.product_code)); return; }
             var qty = Number(l.qty) || 0;
             var cost = Number(l.unit_cost) || 0;
             var amt = qty * cost;
@@ -12783,7 +12967,7 @@ async function vmExportPurchaseXls() {
         alert('✅ 매입 엑셀 생성 완료 (외상매입 · 면세)\n' +
               date + ' 배송분 · ' + (rows.length - 1) + '라인 · 총 ' + total.toLocaleString() + '원\n\n' +
               vsum +
-              (unmapped.length ? '\n\n⚠️ 중도매인 매핑 없는 품목 ' + unmapped.length + '건 제외:\n' + unmapped.join('\n') : '') +
+              (unmapped.length ? '\n\n⚠️ 경영박사 거래처코드가 없어 제외된 품목 ' + unmapped.length + '건\n   (매입처 화면에서 코드를 넣으면 다음부터 잡힙니다. 자체매입(JG)은 원래 제외):\n' + unmapped.join('\n') : '') +
               '\n\n다운로드 폴더에 [야채매입_' + date + '.xls] 저장됨.');
     } catch (e) {
         if (hint) hint.textContent = '';
@@ -13438,29 +13622,142 @@ function rdPrintInspection() {
 //     입고일자 / 상품명 / 품종 / 생산년도 / 도정일자 / kg / 수량 / 정미소 (8줄)
 //     — 상품명 칸에 올라온 이름을 찍고, 품종·정미소 칸은 늘 비워 둔다(손으로 적는 칸).
 //   거래처·단가는 넣지 않는다. 값이 없는 칸은 "년 월 일" 처럼 빈 양식으로 남겨 손으로 적게 한다.
+//   (인쇄할 줄 고르기는 아래 rdLabelSource, 파레트당 포수로 나눠 인쇄하는 것은 rdDoPrintLabels)
+
+// ── 파레트마다 라벨 한 장씩 (2026-11-27 요청) ────────────────
+//   한 품목이 여러 파레트로 들어오면(예: 연천쌀 762포) 라벨도 파레트 수만큼 있어야 파레트별로 검수하고 붙일 수 있다.
+//   [라벨 인쇄]를 누르면 품목별로 "파레트당 몇 포"를 적는 창이 먼저 뜬다.
+//     적으면 → 그 포수씩 나눠 여러 장 (남는 수량은 마지막 한 장), 수량 칸에 "60포 (3/13 · 전체 762포)"
+//     비우면 → 예전처럼 한 장에 전체 수량
+//   적은 값은 이 PC 에 기억해 둔다 (입고 대기 때 적은 값이 입고 완료 라벨에도 그대로 뜬다).
+var rdLabelPer = null;   // { 확정 줄 id: 파레트당 포수 }
+function rdLabelPerLoad() {
+    if (rdLabelPer) return rdLabelPer;
+    rdLabelPer = {};
+    try { rdLabelPer = JSON.parse(localStorage.getItem('rd_label_per') || '{}') || {}; } catch (e) { rdLabelPer = {}; }
+    return rdLabelPer;
+}
+function rdLabelPerSave() {
+    try { localStorage.setItem('rd_label_per', JSON.stringify(rdLabelPer || {})); } catch (e) { /* 기억을 못 해도 인쇄는 된다 */ }
+}
+
+// 인쇄할 줄 고르기 — 없으면 안내하고 null.
 //   source: 'pending' = 입고 대기(체크한 것만, 없으면 전체 · 확정 수량 · 입고일자는 빈칸)
 //           'done'    = 입고 완료 중 엑셀 날짜 칸에 고른 입고일 것 (실제 받은 수량 · 입고일자 채움)
-function rdPrintLabels(source) {
+function rdLabelSource(source) {
     var list, title;
     if (source === 'done') {
         var date = document.getElementById('rdXlsDate').value;
-        if (!date) { alert('입고일을 골라주세요.'); return; }
+        if (!date) { alert('입고일을 골라주세요.'); return null; }
         list = rdData.purchases.filter(function(p) { return p.received && p.purchase_date === date; });
-        if (list.length === 0) { alert(date + ' 에 입고·매입한 쌀이 없습니다.\n(입고일 칸의 날짜를 확인해주세요)'); return; }
+        if (list.length === 0) { alert(date + ' 에 입고·매입한 쌀이 없습니다.\n(입고일 칸의 날짜를 확인해주세요)'); return null; }
         title = date + ' 입고분';
     } else {
         var pending = rdData.purchases.filter(function(p) { return !p.received; });
-        if (pending.length === 0) { alert('입고를 기다리는 것이 없습니다.'); return; }
+        if (pending.length === 0) { alert('입고를 기다리는 것이 없습니다.'); return null; }
         var picked = pending.filter(function(p) { return rdPicked[p.id]; });
         list = picked.length ? picked : pending;
         title = picked.length ? '선택한 것' : '입고 대기 전체';
     }
-    var items = list.map(function(p) {
-        var o = rdOffer(p.offer_id) || {};
-        return { name: o.name || '', weight: o.weight_kg, crop: o.crop_year || '', mill: o.mill_date || '', qty: p.qty, sup: o.supplier_name || '',
-                 date: source === 'done' ? (p.purchase_date || '') : '' };
-    }).sort(function(a, b) {
-        return a.sup.localeCompare(b.sup, 'ko') || a.name.localeCompare(b.name, 'ko') || (Number(a.weight) - Number(b.weight));
+    // 거래처 → 상품명 → 중량 순 (창과 인쇄물의 순서가 같게)
+    var rows = list.map(function(p) { return { p: p, o: rdOffer(p.offer_id) || {} }; }).sort(function(a, b) {
+        return String(a.o.supplier_name || '').localeCompare(String(b.o.supplier_name || ''), 'ko') ||
+            String(a.o.name || '').localeCompare(String(b.o.name || ''), 'ko') || (Number(a.o.weight_kg) - Number(b.o.weight_kg));
+    });
+    return { rows: rows, title: title };
+}
+
+// 수량 q 를 파레트당 per 포씩 나눈 라벨 수량 목록. per 가 없거나 q 이상이면 한 장.
+function rdLabelSplit(q, per) {
+    q = Number(q) || 0; per = Math.floor(Number(per) || 0);
+    if (!(per > 0) || per >= q) return [q];
+    var out = [];
+    for (var left = q; left > 0; left -= per) out.push(Math.min(per, left));
+    return out;
+}
+function rdLabelSplitText(q, per) {
+    var parts = rdLabelSplit(q, per);
+    if (parts.length <= 1) return '<span style="color:var(--text-muted);">1장 (한 장에 전체 ' + rdNum(q) + '포)</span>';
+    var last = parts[parts.length - 1], full = last === parts[0] ? parts.length : parts.length - 1;
+    return '<b>' + parts.length + '장</b> (' + rdNum(parts[0]) + '포 ' + full + '장' + (full < parts.length ? ' + ' + rdNum(last) + '포 1장' : '') + ')';
+}
+
+// [라벨 인쇄] — 먼저 파레트당 포수를 묻는 창을 띄운다.
+function rdPrintLabels(source) {
+    var src = rdLabelSource(source);
+    if (!src) return;
+    var saved = rdLabelPerLoad();
+    var body = src.rows.map(function(r) {
+        var p = r.p, o = r.o, id = Number(p.id);
+        var per = Number(saved[id]) || Number(o.per_pallet) || 0;
+        return '<tr>' +
+            '<td style="padding:7px 8px;"><b>' + escapeHtml(o.name || '(지워진 제안)') + '</b> ' + (o.weight_kg ? Number(o.weight_kg) + 'kg' : '') + '</td>' +
+            '<td style="padding:7px 8px;text-align:right;white-space:nowrap;">' + rdNum(p.qty) + '포</td>' +
+            '<td style="padding:7px 8px;white-space:nowrap;"><input type="number" id="rdLblPer_' + id + '" min="1" step="1" inputmode="numeric" ' +
+                'value="' + (per || '') + '" placeholder="비움" style="width:74px;text-align:right;padding:5px 6px;" oninput="rdLabelPerChanged(' + id + ')"> 포</td>' +
+            '<td id="rdLblN_' + id + '" style="padding:7px 8px;font-size:0.82rem;white-space:nowrap;">' + rdLabelSplitText(p.qty, per) + '</td>' +
+            '</tr>';
+    }).join('');
+    document.getElementById('riceModalBody').innerHTML =
+        '<h2>라벨 인쇄 — 파레트당 포수</h2>' +
+        '<div style="padding:10px 12px;background:#f5f7fa;border:1px solid var(--border-light);border-radius:8px;margin-bottom:12px;font-size:0.85rem;line-height:1.6;">' +
+            '<b>' + escapeHtml(src.title) + '</b> · ' + src.rows.length + '품목<br>' +
+            '파레트마다 라벨을 붙이려면 <b>파레트 하나에 몇 포씩</b> 쌓여 오는지 적어주세요. 그 포수씩 나눠 여러 장이 나오고, 남는 수량은 마지막 한 장으로 나옵니다.<br>' +
+            '칸을 비워 두면 한 장에 전체 수량이 찍힙니다.' +
+        '</div>' +
+        '<div style="max-height:52vh;overflow:auto;border:1px solid var(--border-light);border-radius:8px;">' +
+        '<table style="width:100%;border-collapse:collapse;font-size:0.86rem;">' +
+            '<thead><tr style="background:#f5f7fa;text-align:left;">' +
+                '<th style="padding:7px 8px;">상품명</th><th style="padding:7px 8px;text-align:right;">전체</th>' +
+                '<th style="padding:7px 8px;">파레트당</th><th style="padding:7px 8px;">라벨</th>' +
+            '</tr></thead><tbody>' + body + '</tbody></table></div>' +
+        '<div class="btn-group" style="margin-top:14px;">' +
+            '<button class="btn btn-outline" onclick="closeModal(\'riceModal\')">취소</button>' +
+            '<button class="btn btn-primary" onclick="rdDoPrintLabels(\'' + (source === 'done' ? 'done' : 'pending') + '\')">라벨 인쇄</button>' +
+        '</div>';
+    openModal('riceModal');
+}
+
+// 파레트당 포수를 고치면 옆의 "라벨 몇 장"을 바로 다시 보여준다
+function rdLabelPerChanged(id) {
+    var p = rdPurchase(id), inp = document.getElementById('rdLblPer_' + id), out = document.getElementById('rdLblN_' + id);
+    if (!p || !inp || !out) return;
+    out.innerHTML = rdLabelSplitText(p.qty, Number(inp.value) || 0);
+}
+
+// 창에서 [라벨 인쇄] — 적힌 파레트당 포수대로 나눠 인쇄 창을 연다
+function rdDoPrintLabels(source) {
+    var src = rdLabelSource(source);
+    if (!src) return;
+    var title = src.title, pers = {}, total = 0, wrong = false;
+    src.rows.forEach(function(r) {
+        var inp = document.getElementById('rdLblPer_' + r.p.id);
+        var raw = inp ? String(inp.value == null ? '' : inp.value).trim() : '';
+        var per = raw === '' ? 0 : Number(raw);
+        if (raw !== '' && !(per >= 1 && Math.floor(per) === per)) wrong = true;
+        pers[r.p.id] = per;
+        total += rdLabelSplit(r.p.qty, per).length;
+    });
+    if (wrong) { alert('파레트당 포수는 1 이상의 숫자로 적어주세요.\n(나누지 않으려면 칸을 비워 두세요)'); return; }
+    if (total > 60 && !confirm('라벨이 ' + total + '장 나옵니다 (A4 ' + Math.ceil(total / 2) + '장).\n이대로 인쇄할까요?')) return;
+
+    // 적은 값 기억 (비운 것은 잊는다). 이미 없어진 줄의 기억은 지운다.
+    var saved = rdLabelPerLoad(), alive = {};
+    src.rows.forEach(function(r) { if (pers[r.p.id]) saved[r.p.id] = pers[r.p.id]; else delete saved[r.p.id]; });
+    rdData.purchases.forEach(function(p) { alive[p.id] = true; });
+    Object.keys(saved).forEach(function(k) { if (!alive[k]) delete saved[k]; });
+    rdLabelPerSave();
+    closeModal('riceModal');
+
+    var items = [];
+    src.rows.forEach(function(r) {
+        var p = r.p, o = r.o, parts = rdLabelSplit(p.qty, pers[p.id]);
+        parts.forEach(function(q, i) {
+            items.push({ name: o.name || '', weight: o.weight_kg, crop: o.crop_year || '', mill: o.mill_date || '', qty: q,
+                         date: source === 'done' ? (p.purchase_date || '') : '',
+                         // 여러 장으로 나뉜 것만: "3/13 · 전체 762포"
+                         part: parts.length > 1 ? (i + 1) + '/' + parts.length + ' · 전체 ' + rdNum(p.qty) + '포' : '' });
+        });
     });
 
     // 이름이 길수록 글자를 줄여 상품명 칸(두세 줄) 안에 들어가게 한다
@@ -13492,7 +13789,7 @@ function rdPrintLabels(source) {
             '<tr><th>생산년도</th><td>' + cropCell(it.crop) + '</td></tr>' +
             '<tr><th>도정일자</th><td>' + ymdCell(it.mill) + '</td></tr>' +
             '<tr><th>kg</th><td>' + (it.weight ? '<b>' + Number(it.weight) + '</b>' : '<span class="blank"></span>') + 'kg</td></tr>' +
-            '<tr><th>수량</th><td><b>' + rdNum(it.qty) + '</b>포</td></tr>' +
+            '<tr><th>수량</th><td><b>' + rdNum(it.qty) + '</b>포' + (it.part ? '<span class="part">(' + escapeHtml(it.part) + ')</span>' : '') + '</td></tr>' +
             '<tr><th>정미소</th><td></td></tr>' +
         '</table></div>';
     };
@@ -13521,6 +13818,7 @@ function rdPrintLabels(source) {
         '.ymd{display:flex;justify-content:space-evenly;align-items:baseline;}' +
         '.ymd span{display:inline-block;min-width:30mm;text-align:right;}' +
         '.blank{display:inline-block;width:26mm;}' +
+        '.part{font-size:13pt;margin-left:5mm;white-space:nowrap;}' +
         '.noprint{padding:8px;background:#f3f3f3;border-bottom:1px solid #ccc;font-size:11pt;}@media print{.noprint{display:none;}}' +
         '</style></head><body>' +
         '<div class="noprint"><button onclick="window.print()" style="font-size:12pt;padding:6px 16px;">인쇄</button> ' +
