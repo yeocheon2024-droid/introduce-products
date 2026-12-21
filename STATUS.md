@@ -382,3 +382,13 @@ Cloudflare   Cloudflare
 - 고객 앱 소스 59baae6, Worker 2b384fe0. 앱 전체 빌드 및 회귀 통과. 실제 2개 이미지 각 3회 모두 200/WebP/HIT 확인.
 - 이 실행 환경 전송 지연(전체 2.299~13.203초) 잔존. 서버 캐시 적중과 네트워크 전송 지연을 구분할 것. 고객 실기기 재표시 체감 시간은 미측정.
 - 원본/최적화 파일 및 DB/ERP 화면 변경 없음. r2-optimized-dryrun-20261109 미추적 산출물 보존.
+
+
+### 2026-12-22 v3.93 야채 모드 — 야채 전용 계정(veg_manager)
+
+- **왜**: 새벽 픽업·가격 적용을 새 직원에게 넘기는데 manager 계정은 특가쌀·전 품목 매입가·거래처 단가가 다 보인다. DB 역할 `veg_manager` 를 새로 만들고(order-admin `sql/veg_manager_role_20261222.sql`, 사용자 실행 대기) ERP 는 그 역할로 들어오면 "야채 모드" 로 연다.
+- **야채 모드**: 시작 때 `erpVegOnlyCheck()`(세션 → user_profiles.role) → `vegOnlyBoot()`: 사이드바는 야채 마진율·야채 시세 이력·로그아웃만, `products_internal` 을 다시 받아 통째로 바꿈(서버가 이 역할엔 야채 행만 줌), `saveAll`·`runSupabaseSync` 는 `ERP_VEG_ONLY` 가드로 전부 중단(로컬 캐시 오염·업로드 차단), 예약 가격 체크 건너뜀. 야채 마진율 화면에선 기본 마진 블록·매입일·매입 엑셀·전체선택(`veg-owner-only`) 숨김, 마진 칸은 읽기 전용(`vmMarginCellReadOnly`), 몫 줄(`vmBizRows`) 숨김. 로그인 직후 역할이 veg_manager 면 새로고침.
+- **그대로 되는 것**: 중도매인 입력분 불러오기·⚠오입력 경매가 수기 수정(veg_admin_set_price 역할 목록에 추가)·입하없음·대체·[가격 적용](products 야채 행 update 정책)·금액 확정(기존 RPC, 역할 검사 없음).
+- **리팩터**: autoSyncOnLoad 의 서버 행 매핑을 `mapCloudProduct()` 로 분리(두 경로가 같이 씀). 일반(owner/manager) 동작은 변화 없음 — 역할 확인에 실패하면 일반 모드로 간다.
+- **주의**: `default-products.js` 는 2026-07-20 전 품목(932개, 매입가 포함) 스냅샷 파일 — 야채 담당 PC 에는 이 파일을 빼고 index.html 만 두는 걸 권장(없어도 동작: `typeof DEFAULT_PRODUCTS` 가드). 같은 PC 를 관리자와 같이 쓰면 브라우저 프로필을 나눌 것.
+- 검증: 인라인 스크립트 2블록 문법 0오류, `mapCloudProduct`·`vmMarginCellReadOnly` 단위 테스트 통과. 실제 veg_manager 계정 로그인 화면 확인은 SQL 적용·계정 생성 뒤. 백업 `index_backup_261222_야채모드전.html`.

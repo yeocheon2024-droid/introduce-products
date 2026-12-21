@@ -1081,6 +1081,10 @@
         .purchase-history .ph-original { display: block; max-width: 100%; height: auto; margin: 12px 0; border: 1px solid var(--border); }
         .purchase-history .ph-file { margin: 16px 0; padding: 12px 0; border-bottom: 1px solid var(--border); }
 
+
+/* 야채 모드 (veg_manager 전용 계정, 2026-12-22 v3.93) — 판단 버튼은 숨기고 조회·경매가 확인·가격 적용만 남긴다 */
+body.veg-only .veg-owner-only { display: none !important; }
+body.veg-only .sidebar-logo h1 span { color: #2e7d32 !important; font-weight: 700 !important; }
 </style>
 </head>
 <body>
@@ -1165,6 +1169,11 @@ async function doLogin() {
     localStorage.setItem('erp_auth', '1');  // 하위호환 (다른 곳에서 참조)
     document.getElementById('loginGate').style.display = 'none';
     pwEl.value = '';
+    // 야채 전용 계정이면 야채 모드로 다시 연다 — 화면 구성을 시작할 때 역할을 보고 정하기 때문 (v3.93)
+    try {
+      erpVegRolePromise = null;
+      if (typeof erpVegOnlyCheck === 'function' && await erpVegOnlyCheck()) { location.reload(); return; }
+    } catch (e2) { console.warn('역할 확인 실패:', e2 && e2.message); }
   } catch (e) {
     err.textContent = '로그인 실패: ' + (e && e.message ? e.message : String(e));
     pwEl.value = '';
@@ -1221,7 +1230,7 @@ async function erpLogout() {
 <!-- 사이드바 -->
 <aside class="sidebar" id="sidebar">
     <div class="sidebar-logo">
-        <h1>ERP 품목관리 <span id="appVersionLabel" style="font-size:0.5em;color:var(--text-muted);font-weight:400;">v3.92 · 야채 규칙 가격 미리보기 (어제 판매가보다 1만원 이상 싸지면 절반) — 표시만, 적용은 기존 방식</span></h1>
+        <h1>ERP 품목관리 <span id="appVersionLabel" style="font-size:0.5em;color:var(--text-muted);font-weight:400;">v3.93 · 야채 전용 계정(veg_manager) 야채 모드 — 야채 마진율·시세 이력만, 마진·자물쇠·매입 엑셀 숨김, 로컬 저장·동기화 안 함</span></h1>
         <p>견적서 분석 & 동기화</p>
     </div>
 
@@ -1777,7 +1786,7 @@ async function erpLogout() {
         </p>
 
         <!-- 기본 마진 일괄 적용 -->
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px;background:#f5f7fa;border:1px solid var(--border-light);border-radius:8px;margin-bottom:12px;">
+        <div class="veg-owner-only" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px;background:#f5f7fa;border:1px solid var(--border-light);border-radius:8px;margin-bottom:12px;">
             <strong style="font-size:0.85rem;">기본 마진</strong>
             <input type="number" id="vmBulkValue" value="10" style="width:90px;padding:6px 8px;">
             <select id="vmBulkType" style="padding:6px 8px;">
@@ -1798,8 +1807,8 @@ async function erpLogout() {
             <input type="file" id="vmPriceFile" accept=".xlsx,.xls,.csv" onchange="vmHandlePriceUpload(event)" style="font-size:0.8rem;">
             <button class="btn btn-outline btn-sm" onclick="vmDownloadFormat()">&#128229; 배포양식 받기</button>
             <span id="vmUploadStatus" style="font-size:0.78rem;color:var(--primary);font-weight:600;"></span>
-            <label style="margin-left:auto;font-size:0.75rem;color:var(--text-muted);display:flex;align-items:center;gap:4px;">매입일 <input type="date" id="vmPurchaseDate" style="font-size:0.78rem;padding:3px 5px;border:1px solid var(--border);border-radius:5px;"></label>
-            <button class="btn btn-outline btn-sm" style="border-color:#2e7d32;color:#2e7d32;" onclick="vmExportPurchaseXls()">&#128228; 매입 엑셀 (외상매입)</button>
+            <label class="veg-owner-only" style="margin-left:auto;font-size:0.75rem;color:var(--text-muted);display:flex;align-items:center;gap:4px;">매입일 <input type="date" id="vmPurchaseDate" style="font-size:0.78rem;padding:3px 5px;border:1px solid var(--border);border-radius:5px;"></label>
+            <button class="btn btn-outline btn-sm veg-owner-only" style="border-color:#2e7d32;color:#2e7d32;" onclick="vmExportPurchaseXls()">&#128228; 매입 엑셀 (외상매입)</button>
         </div>
 
         <!-- 필터 -->
@@ -1819,7 +1828,7 @@ async function erpLogout() {
             <label id="vmOrderedOnlyLabel" style="font-size:0.8rem;display:flex;align-items:center;gap:4px;font-weight:700;color:#0a7;opacity:0.4;"
                    title="오늘 납품분 주문이 들어온 품목만 봅니다. [중도매인 입력분 불러오기] 후에 켜집니다."><input type="checkbox" id="vmOrderedOnly" disabled onchange="renderVegMarginList()"> 📦 오늘 주문만</label>
             <label style="font-size:0.8rem;display:flex;align-items:center;gap:4px;font-weight:700;color:#8a6d3b;"><input type="checkbox" id="vmLockedOnly" onchange="renderVegMarginList()"> 🔒 고정만</label>
-            <label style="font-size:0.8rem;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="vmCheckAll" onchange="vmToggleAll(this)"> 전체선택</label>
+            <label class="veg-owner-only" style="font-size:0.8rem;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="vmCheckAll" onchange="vmToggleAll(this)"> 전체선택</label>
         </div>
 
         <div class="table-wrap" style="max-height:560px;overflow-y:auto;">
@@ -3084,6 +3093,34 @@ let vendorBaseline = null; // vendors
 let marginBaseline = null; // margins
 // 디바운스 대기 중인 동기화가 있는지 — 탭이 백그라운드로 갈 때 즉시 플러시용
 let syncPendingFlush = false;
+
+// ── 야채 모드 (2026-12-22, v3.93) ───────────────────────────────────────────
+// 야채 전용 계정(user_profiles.role = 'veg_manager')으로 들어오면 ERP 를 "야채 마진율 · 야채 시세 이력"
+// 두 화면만 쓰는 모드로 연다. 서버(RLS·products_internal)가 이 역할엔 야채 행만 주지만, 화면에서도
+//   ① 다른 탭·버튼을 숨기고   ② 판단 버튼(마진·자물쇠·전체 적용·⏳오늘값·몫 마진·매입 엑셀)을 숨기고
+//   ③ localStorage 저장(saveAll)·자동 동기화(runSupabaseSync)를 전부 끈다.
+// ③ 이 중요한 이유: 같은 브라우저를 관리자도 쓰면 erp_products 캐시가 야채 258개로 덮이거나,
+//    반대로 관리자 캐시가 야채 계정으로 서버에 올라가려 한다. 야채 모드는 서버만 읽고 쓴다.
+let ERP_VEG_ONLY = false;
+let erpVegRolePromise = null;
+function erpVegOnlyCheck() {
+    if (erpVegRolePromise) return erpVegRolePromise;
+    erpVegRolePromise = (async function() {
+        try {
+            if (!db) return false;
+            var s = await db.auth.getSession();
+            var uid = (s && s.data && s.data.session && s.data.session.user) ? s.data.session.user.id : null;
+            if (!uid) return false;
+            var r = await db.from('user_profiles').select('role').eq('user_id', uid).limit(1);
+            if (r.error || !r.data || !r.data.length) return false;
+            return r.data[0].role === 'veg_manager';
+        } catch (e) {
+            console.warn('[야채 모드] 역할 확인 실패 — 일반 모드로 진행:', e && e.message);
+            return false;
+        }
+    })();
+    return erpVegRolePromise;
+}
 if (!products || products.length === 0) {
     products = (typeof DEFAULT_PRODUCTS !== 'undefined') ? JSON.parse(JSON.stringify(DEFAULT_PRODUCTS)) : [];
     seededFromDefaults = true;
@@ -4760,6 +4797,7 @@ document.querySelectorAll('.modal-overlay').forEach(m => {
 // 저장 / 백업 / 복원
 // ============================================================
 function saveAll() {
+    if (ERP_VEG_ONLY) return; // 야채 모드 — 로컬 캐시에 아무것도 남기지 않는다 (서버만 진실, v3.93)
     // localStorage 저장 — quota 초과/예외에도 흐름이 안 막히도록 각각 try/catch.
     // 진실 소스는 Supabase 이고 localStorage 는 캐시 용도이므로 실패해도 무해.
     // 이전 버그: quota 실패가 saveProduct/deleteProduct 의 catch 에 잡혀
@@ -6300,6 +6338,7 @@ setTimeout(checkAppVersion, 30 * 1000);
 
 async function runSupabaseSync() {
     syncPendingFlush = false;
+    if (ERP_VEG_ONLY) return; // 야채 모드 — 자동 동기화 없음 (가격 적용은 vmApplyPrices 가 서버에 직접 쓴다, v3.93)
     // 옛 버전 탭 — 서버를 덮어쓸 위험이 있으므로 업로드 전면 금지
     if (staleVersionDetected) {
         console.warn('[Supabase] 업로드 차단 — 새 버전 배포됨, 새로고침 필요');
@@ -8483,26 +8522,9 @@ function toggleSidebar() {
 }
 
 // 페이지 로드 시 Supabase 양방향 병합 동기화
-async function autoSyncOnLoad() {
-    if (!db) return;
-    try {
-        // 🚨 사고 이력 (2026-07-21): 옛 구조는 (0) deleted_products 로 로컬 사전 필터 +
-        // saveAll → (1) products fetch → 실패 시 조기 return 이었다. products fetch 가
-        // 일회성으로 실패/빈 응답이면 로컬은 이미 축소된 상태로 저장돼 있고 복구 경로가
-        // 없어 화면이 0 으로 남는 사고 발생 (DB·RLS 는 정상, 거래처앱은 멀쩡했음).
-        // → 현재 구조는: products fetch 성공 확인 → 빈 응답 가드 → 그 다음에만 merge/save.
-        //   deleted_products 는 아래 localOnly 계산에서 이미 배제하므로 사전 필터 불필요.
-
-        // 1) 품목 양방향 병합 — cloud fetch 먼저, 실패 시 로컬 데이터 손대지 않음
-        const { data: productData, error: productErr } = await db
-            .from('products_internal').select('*').order('code');
-        if (productErr || !productData) {
-            console.warn('[동기화] products fetch 실패 — 로컬 데이터 유지:',
-                productErr && productErr.message);
-            return;
-        }
-
-        const cloudProducts = productData.map(p => ({
+/** 서버 products 행 → ERP 품목 객체. autoSyncOnLoad 와 야채 모드(vegOnlyBoot)가 같이 쓴다 (v3.93 에서 분리). */
+function mapCloudProduct(p) {
+    return {
             code: p.code, name: p.name, spec: p.spec || '', unit: p.unit || '',
             majorCode: p.major_code || '', majorName: p.major_name || '',
             minorCode: p.minor_code || '', minorName: p.minor_name || '',
@@ -8531,7 +8553,81 @@ async function autoSyncOnLoad() {
             // 동일품목 그룹 — DB에 same_group 컬럼이 있을 때만 매핑
             // (마이그레이션 전에는 필드 자체를 안 만들어 payload 에서도 빠지게)
             ...(p.same_group !== undefined ? { sameGroup: p.same_group } : {})
-        }));
+    };
+}
+
+/**
+ * 야채 모드 부팅 (veg_manager 전용 계정, 2026-12-22 v3.93)
+ *   - 사이드바: 야채 마진율 · 야채 시세 이력 · 로그아웃만 남긴다
+ *   - 품목: products_internal 에서 다시 받는다 (이 역할엔 서버가 야채 행만 준다). 로컬 캐시와 섞지 않고 통째로 바꾼다
+ *   - cloudMergeDone 은 세우지 않는다 → runSupabaseSync 가 돌아도 업로드 없음 (어차피 ERP_VEG_ONLY 가드로 막힘)
+ *   - 매입처(vendors)는 중도매인 라벨용으로 읽기만. 실패하면 코드만 보인다
+ */
+async function vegOnlyBoot() {
+    ERP_VEG_ONLY = true;
+    document.body.classList.add('veg-only');
+    var keep = ["switchTab('vegMargin')", "switchTab('vegPriceHistory')", "erpLogout()"];
+    document.querySelectorAll('.sidebar-nav button, .sidebar-bottom button').forEach(function(b) {
+        var oc = (b.getAttribute('onclick') || '').trim();
+        if (keep.indexOf(oc) === -1) b.style.display = 'none';
+    });
+    document.querySelectorAll('.sidebar-section').forEach(function(s) {
+        var anyVisible = Array.prototype.some.call(s.querySelectorAll('button'), function(b) { return b.style.display !== 'none'; });
+        if (!anyVisible) s.style.display = 'none';
+    });
+    var vl = document.getElementById('appVersionLabel');
+    if (vl) vl.textContent = '야채 담당 전용 — 경매가 확인 · 가격 적용만 (마진·자물쇠는 담당자)';
+    try {
+        var res = await db.from('products_internal').select('*').order('code');
+        if (res.error) throw res.error;
+        products = (res.data || []).map(mapCloudProduct);
+        var vres = await db.from('vendors').select('*').order('code');
+        if (!vres.error && vres.data) {
+            vendors = vres.data.map(function(v) { return { code: v.code, name: v.name, type: v.type, erpCode: v.erp_code || '' }; });
+        }
+        console.log('[야채 모드] 야채 품목 ' + products.length + '개 불러옴');
+    } catch (e) {
+        console.warn('[야채 모드] 품목 불러오기 실패:', e && e.message);
+        alert('야채 품목을 불러오지 못했습니다. 새로고침 해 주세요.\n' + (e && e.message ? e.message : ''));
+    }
+    switchTab('vegMargin');
+}
+
+/** 야채 모드의 마진 칸 — 읽기 전용. 🔒/값/⏳오늘값을 글자로만 보여준다 (바꾸는 건 담당자 계정에서만). */
+function vmMarginCellReadOnly(p, mType, mVal, tdVal, todayActive, touchedToday) {
+    var unit = (mType === 'amount') ? '원' : '%';
+    var fixed = (mVal === '' || mVal === null || mVal === undefined) ? '-' : Number(mVal).toLocaleString() + unit;
+    var todayTag = todayActive
+        ? '<span title="오늘 적용값 — 담당자가 오늘 하루만 정한 마진" style="color:#1a5f9e;font-weight:700;background:#e3f0ff;border-radius:4px;padding:1px 5px;">⏳ 오늘 ' + Number(tdVal).toLocaleString() + unit + '</span>'
+        : (touchedToday ? '<span title="오늘 조정됨">⏳</span>' : '');
+    return '<td title="마진·자물쇠는 담당자 계정에서만 바꿉니다"><div style="display:flex;gap:6px;align-items:center;font-size:0.8rem;white-space:nowrap;">' +
+        '<span style="opacity:' + (p.marginLocked ? '1' : '0.25') + ';" title="' + (p.marginLocked ? '고정 마진' : '고정 아님') + '">' + (p.marginLocked ? '🔒' : '🔓') + '</span>' +
+        '<span style="' + (p.marginLocked ? 'font-weight:700;' : '') + '">' + fixed + '</span>' + todayTag +
+        '</div></td>';
+}
+
+async function autoSyncOnLoad() {
+    if (!db) return;
+    // 야채 전용 계정이면 일반 병합(로컬↔서버)을 아예 안 하고 야채 모드로 연다 (v3.93)
+    if (await erpVegOnlyCheck()) { await vegOnlyBoot(); return; }
+    try {
+        // 🚨 사고 이력 (2026-07-21): 옛 구조는 (0) deleted_products 로 로컬 사전 필터 +
+        // saveAll → (1) products fetch → 실패 시 조기 return 이었다. products fetch 가
+        // 일회성으로 실패/빈 응답이면 로컬은 이미 축소된 상태로 저장돼 있고 복구 경로가
+        // 없어 화면이 0 으로 남는 사고 발생 (DB·RLS 는 정상, 거래처앱은 멀쩡했음).
+        // → 현재 구조는: products fetch 성공 확인 → 빈 응답 가드 → 그 다음에만 merge/save.
+        //   deleted_products 는 아래 localOnly 계산에서 이미 배제하므로 사전 필터 불필요.
+
+        // 1) 품목 양방향 병합 — cloud fetch 먼저, 실패 시 로컬 데이터 손대지 않음
+        const { data: productData, error: productErr } = await db
+            .from('products_internal').select('*').order('code');
+        if (productErr || !productData) {
+            console.warn('[동기화] products fetch 실패 — 로컬 데이터 유지:',
+                productErr && productErr.message);
+            return;
+        }
+
+        const cloudProducts = productData.map(mapCloudProduct);
 
         // 🚨 안전 가드 (2026-07-21, v3.14): cloud 응답이 빈 배열인데 로컬에 데이터가
         // 있으면 네트워크/PostgREST 일시 이상으로 간주 (DB 는 실제로 932개인데 빈 응답이
@@ -10536,12 +10632,8 @@ function renderVegMarginList() {
         var oqBadge = oq > 0
             ? ' <span title="' + oqTitle + '" style="font-size:0.7rem;font-weight:700;color:#0a7;background:#e6f7f1;border-radius:4px;padding:1px 5px;white-space:nowrap;">📦 ' + oq + '</span>'
             : '';
-        return '<tr' + (noStock ? ' style="background:#fff5f5;"' : (oq > 0 ? ' style="background:#f4fbf8;"' : '')) + '>' +
-            '<td><input type="checkbox" class="vm-chk" data-code="' + c + '"></td>' +
-            '<td style="font-weight:600;color:var(--accent);font-size:0.76rem;">' + c + '</td>' +
-            '<td>' + esc(p.name) + oqBadge + '</td>' +
-            '<td style="color:var(--text-secondary);font-size:0.76rem;">' + esc(p.spec || '') + '</td>' +
-            '<td style="font-size:0.76rem;">' + esc(p.unit || '') + '</td>' +
+        // 마진 칸 — 야채 모드에선 읽기 전용 (마진·자물쇠·⏳오늘값은 담당자만 만진다, v3.93)
+        var marginCellEdit =
             '<td><div style="display:flex;gap:4px;align-items:center;">' +
                 '<span onclick="vmToggleMarginLock(\'' + c + '\')" title="' + (p.marginLocked ? '고정 해제 — [전체 적용] 에 다시 포함됩니다' : '고정하기 — [전체 적용] 에서 제외됩니다') + '" ' +
                     'style="cursor:pointer;font-size:0.95rem;line-height:1;user-select:none;opacity:' + (p.marginLocked ? '1' : '0.25') + ';">' +
@@ -10560,7 +10652,15 @@ function renderVegMarginList() {
                     'title="오늘 적용값 — 고정 마진은 그대로 두고 오늘 납품일 하루만 이 값(' + (mType === 'amount' ? '원' : '%') + ')으로 판매가를 계산합니다. 내일이면 자동으로 고정값으로 돌아갑니다. 비우면 바로 고정값." ' +
                     'style="width:58px;padding:4px 6px;font-size:0.8rem;border-color:#7fb3e0;' +
                     (todayActive ? 'background:#e3f0ff;font-weight:700;color:#1a5f9e;' : '') + '">' +
-                '</div></td>' +
+                '</div></td>';
+        var marginCell = ERP_VEG_ONLY ? vmMarginCellReadOnly(p, mType, mVal, tdVal, todayActive, touchedToday) : marginCellEdit;
+        return '<tr' + (noStock ? ' style="background:#fff5f5;"' : (oq > 0 ? ' style="background:#f4fbf8;"' : '')) + '>' +
+            '<td><input type="checkbox" class="vm-chk" data-code="' + c + '"></td>' +
+            '<td style="font-weight:600;color:var(--accent);font-size:0.76rem;">' + c + '</td>' +
+            '<td>' + esc(p.name) + oqBadge + '</td>' +
+            '<td style="color:var(--text-secondary);font-size:0.76rem;">' + esc(p.spec || '') + '</td>' +
+            '<td style="font-size:0.76rem;">' + esc(p.unit || '') + '</td>' +
+            marginCell +
             '<td class="text-right"><input type="number" value="' + (cost || '') + '" onchange="vmSetCost(\'' + c + '\', this.value)" style="width:88px;padding:4px 6px;text-align:right;font-size:0.8rem;' +
                 (t.suspect ? 'border:2px solid var(--danger);background:#fdecea;' : (t.fromDate ? 'background:#fdf6e3;' : '')) + '">' + badge + '</td>' +
             '<td class="text-right">' + prevCell + '</td>' +
@@ -10690,6 +10790,7 @@ function vmRenderTotals() {
  *   붙는다 ("물건은 평소 것인데 이 집엔 더 받겠다"). baseCost 를 받는 이유다.
  */
 function vmBizRows(p, baseSell, baseCost) {
+    if (ERP_VEG_ONLY) return ''; // 야채 모드 — 몫 마진·몫 경매가 줄(판단 영역)은 보여주지 않는다 (v3.93)
     if (!vmBizPrice) return '';
     var lots = vmBizPrice[String(p.code).trim()];
     if (!lots || lots.length === 0) return '';
@@ -15177,7 +15278,10 @@ renderDashboard();
 autoSyncOnLoad();
 loadItemGroupNames(); // 품목군 코드 한글명 사전
 // ERP 접속 시 예약 가격 자동 체크 (Supabase 연결 후 1초 뒤)
-setTimeout(function() { checkAndApplyScheduledPrices(false); }, 1500);
+setTimeout(async function() {
+    if (await erpVegOnlyCheck()) return; // 야채 모드 — 예약 가격(타 품목)은 건드리지 않는다 (v3.93)
+    checkAndApplyScheduledPrices(false);
+}, 1500);
 </script>
 
 <!-- 발주서 미리보기 모달 -->
