@@ -1230,7 +1230,7 @@ async function erpLogout() {
 <!-- 사이드바 -->
 <aside class="sidebar" id="sidebar">
     <div class="sidebar-logo">
-        <h1>ERP 품목관리 <span id="appVersionLabel" style="font-size:0.5em;color:var(--text-muted);font-weight:400;">v3.94 · 야채 전용 계정(veg_manager) 야채 모드 — 야채 마진율·시세 이력만, 마진·자물쇠·매입 엑셀 숨김, 로컬 저장·동기화 안 함</span></h1>
+        <h1>ERP 품목관리 <span id="appVersionLabel" style="font-size:0.5em;color:var(--text-muted);font-weight:400;">v3.95 · 야채 전용 계정(veg_manager) 야채 모드 — 야채 마진율·시세 이력만, 마진·자물쇠·매입 엑셀 숨김, 로컬 저장·동기화 안 함</span></h1>
         <p>견적서 분석 & 동기화</p>
     </div>
 
@@ -12427,7 +12427,8 @@ async function sajoHandleFile(event) {
 function sajoBuildPurchaseRows(rows, date) {
     if (!rows.length || !sajoValidDate(date)) throw new Error('파일과 전표일자를 확인해주세요.');
     return [SAJO_PURCHASE_HEADERS].concat(rows.map(function(row) {
-        return [date.replace(/-/g,'.'),'',4,'외상매입','6038','사조푸디스트','','',row.code,row.name,row.spec,row.qty,row.total,row.amount,row.vat,'','',''];
+        if (!Number.isFinite(row.qty) || row.qty === 0) throw new Error("Cannot calculate unit price: quantity must be nonzero (" + row.code + ")");
+        return [date.replace(/-/g,'.'),'',4,'외상매입','6038','사조푸디스트','','',row.code,row.name,row.spec,row.qty,(row.amount + row.vat) / row.qty,row.amount,row.vat,'','',''];
     }));
 }
 
