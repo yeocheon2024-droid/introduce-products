@@ -392,3 +392,9 @@ Cloudflare   Cloudflare
 - **리팩터**: autoSyncOnLoad 의 서버 행 매핑을 `mapCloudProduct()` 로 분리(두 경로가 같이 씀). 일반(owner/manager) 동작은 변화 없음 — 역할 확인에 실패하면 일반 모드로 간다.
 - **주의**: `default-products.js` 는 2026-07-20 전 품목(932개, 매입가 포함) 스냅샷 파일 — 야채 담당 PC 에는 이 파일을 빼고 index.html 만 두는 걸 권장(없어도 동작: `typeof DEFAULT_PRODUCTS` 가드). 같은 PC 를 관리자와 같이 쓰면 브라우저 프로필을 나눌 것.
 - 검증: 인라인 스크립트 2블록 문법 0오류, `mapCloudProduct`·`vmMarginCellReadOnly` 단위 테스트 통과. 실제 veg_manager 계정 로그인 화면 확인은 SQL 적용·계정 생성 뒤. 백업 `index_backup_261222_야채모드전.html`.
+
+
+### 2026-12-23 v3.96 야채 모드 — 매입·판매·이익 합계 숨김
+
+- 사장님 요청: 야채 담당 계정에는 화면 아래 "오늘 주문 N품목 · 매입/판매/이익/마진율" 합계 상자를 보이지 않게. `#vmTotals` 에 `veg-owner-only` 만 붙임(야채 모드 CSS 가 숨김). 관리자 화면은 그대로.
+- 참고: v3.94·v3.95(사조 매입가) 는 다른 도구(yeocheon2024-droid)가 원격에 올린 것과 로컬 커밋이 같은 내용으로 중복돼 있어 원격 기준으로 맞춤(내용 차이 0줄).
